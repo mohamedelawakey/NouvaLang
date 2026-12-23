@@ -70,7 +70,7 @@ impl Parser {
 
     pub fn peek_precedence(&self) -> Precedence {
         match self.peek_token {
-            Token::LParen => Precedence::Call,
+            Token::LParen | Token::LBracket | Token::Dot => Precedence::Call,
             Token::Or => Precedence::Or,
             Token::And => Precedence::And,
             Token::Equals | Token::BangEqual => Precedence::Equals,
@@ -94,7 +94,7 @@ impl Parser {
 
     pub fn current_precedence(&self) -> Precedence {
         match self.current_token {
-            Token::LParen => Precedence::Call,
+            Token::LParen | Token::LBracket | Token::Dot => Precedence::Call,
             Token::Or => Precedence::Or,
             Token::And => Precedence::And,
             Token::Equals | Token::BangEqual => Precedence::Equals,
@@ -119,6 +119,8 @@ impl Parser {
     pub fn parse_infix_expression(&mut self, left: Expr) -> Option<Expr> {
         let operator = match &self.current_token {
             Token::LParen => return self.parse_call_expression(left),
+            Token::LBracket => return self.parse_index_or_slice_expression(left),
+            Token::Dot => return self.parse_method_call_expression(left),
             Token::Plus => "+".to_string(),
             Token::Minus => "-".to_string(),
             Token::Asterisk => "*".to_string(),
@@ -266,6 +268,101 @@ impl Parser {
         expr
     }
 
+    fn parse_array_literal(&mut self) -> Option<Expr> {
+        let mut elements = Vec::new();
+
+        if self.peek_token == Token::RBracket {
+            self.next_token();
+            return Some(Expr::Array(elements));
+        }
+
+        self.next_token();
+        elements.push(self.expression_parser(Precedence::Lowest)?);
+
+        while self.peek_token == Token::Comma {
+            self.next_token();
+            self.next_token();
+            elements.push(self.expression_parser(Precedence::Lowest)?);
+        }
+
+        if self.peek_token != Token::RBracket {
+            self.peek_error("]");
+            return None;
+        }
+
+        self.next_token();
+        Some(Expr::Array(elements))
+    }
+
+    fn parse_index_or_slice_expression(&mut self, left: Expr) -> Option<Expr> {
+        self.next_token();
+        let first = self.expression_parser(Precedence::Lowest)?;
+
+        // Slice syntax: arr[start:end] or arr[start:end, step]
+        if self.peek_token == Token::Colon {
+            self.next_token();
+            self.next_token();
+            let end = self.expression_parser(Precedence::Lowest)?;
+
+            let step = if self.peek_token == Token::Comma {
+                self.next_token();
+                self.next_token();
+                Some(Box::new(self.expression_parser(Precedence::Lowest)?))
+            } else {
+                None
+            };
+
+            if self.peek_token != Token::RBracket {
+                self.peek_error("]");
+                return None;
+            }
+            self.next_token();
+
+            return Some(Expr::Slice {
+                left: Box::new(left),
+                start: Box::new(first),
+                end: Box::new(end),
+                step,
+            });
+        }
+
+        if self.peek_token != Token::RBracket {
+            self.peek_error("]");
+            return None;
+        }
+        self.next_token();
+
+        Some(Expr::Index {
+            left: Box::new(left),
+            index: Box::new(first),
+        })
+    }
+
+    fn parse_method_call_expression(&mut self, object: Expr) -> Option<Expr> {
+        self.next_token();
+        let method = match &self.current_token {
+            Token::Identifier(name) => name.clone(),
+            _ => {
+                self.peek_error("Method name");
+                return None;
+            }
+        };
+
+        if self.peek_token != Token::LParen {
+            self.peek_error("(");
+            return None;
+        }
+
+        self.next_token();
+        let arguments = self.parse_call_arguments()?;
+
+        Some(Expr::MethodCall {
+            object: Box::new(object),
+            method,
+            arguments,
+        })
+    }
+
     // Expression Parser
     fn expression_parser(&mut self, precedence: Precedence) -> Option<Expr> {
         let mut left_expr = match &self.current_token {
@@ -277,6 +374,7 @@ impl Parser {
             Token::None => Some(Expr::NoneLiteral),
             Token::Minus | Token::Not => self.parse_prefix_expression(),
             Token::LParen => self.parse_grouped_expression(),
+            Token::LBracket => self.parse_array_literal(),
             _ => {
                 self.peek_error("Expression (Number, String, Boolean, or Variable)");
                 None

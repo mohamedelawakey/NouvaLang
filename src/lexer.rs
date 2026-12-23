@@ -271,10 +271,13 @@ impl Lexer {
             ';' => Token::Semicolon,
             ',' => Token::Comma,
             '?' => Token::Question,
+            '.' => Token::Dot,
             '(' => Token::LParen,
             ')' => Token::RParen,
             '{' => Token::LBrace,
             '}' => Token::RBrace,
+            '[' => Token::LBracket,
+            ']' => Token::RBracket,
             '"' => self.read_string(),
             _ => {
                 if ch.is_ascii_digit() {

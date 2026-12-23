@@ -21,6 +21,10 @@ pub enum Object {
         env: Rc<RefCell<Environment>>,
     },
     BuiltinFunction(String),
+    Array {
+        element_type: String,
+        elements: Rc<RefCell<Vec<Object>>>,
+    },
     Error(String),
 }
 
@@ -37,6 +41,7 @@ impl Object {
             Object::Continue => "continue",
             Object::Function { .. } => "function",
             Object::BuiltinFunction(_) => "builtin_function",
+            Object::Array { .. } => "array",
             Object::Error(_) => "error",
         }
     }
@@ -53,6 +58,10 @@ impl Object {
             Object::Continue => "continue".to_string(),
             Object::Function { .. } => "[function]".to_string(),
             Object::BuiltinFunction(name) => format!("[builtin function: {}]", name),
+            Object::Array { elements, .. } => {
+                let items: Vec<String> = elements.borrow().iter().map(|e| e.inspect()).collect();
+                format!("[{}]", items.join(", "))
+            }
             Object::Error(msg) => format!("Runtime Error: {}", msg),
         }
     }
@@ -63,6 +72,7 @@ impl Object {
             Object::Integer(i) => *i != 0,
             Object::Float(f) => *f != 0.0,
             Object::String(s) => !s.is_empty(),
+            Object::Array { elements, .. } => !elements.borrow().is_empty(),
             Object::Null => false,
             _ => false,
         }

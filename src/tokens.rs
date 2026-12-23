@@ -59,12 +59,15 @@ pub enum Token {
     Semicolon,
     Comma,
     Question,
+    Dot,
 
     // Brackets,
-    Arrow,  // ->
-    LParen, // (
-    RParen, // )
-    LBrace, // {
-    RBrace, // }
+    Arrow,    // ->
+    LParen,   // (
+    RParen,   // )
+    LBrace,   // {
+    RBrace,   // }
+    LBracket, // [
+    RBracket, // ]
     Eof,
 }

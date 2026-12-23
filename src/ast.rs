@@ -36,6 +36,22 @@ pub enum Expr {
         function: Box<Expr>,
         arguments: Vec<Expr>,
     },
+    Array(Vec<Expr>),
+    Index {
+        left: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Slice {
+        left: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+        step: Option<Box<Expr>>,
+    },
+    MethodCall {
+        object: Box<Expr>,
+        method: String,
+        arguments: Vec<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

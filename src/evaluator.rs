@@ -41,14 +41,10 @@ impl Evaluator {
                     return val;
                 }
 
-                if var_type != "auto" && val.type_name() != "null" && val.type_name() != var_type {
-                    return Object::Error(format!(
-                        "Type mismatch: cannot assign value of type '{}' to variable '{}' of type '{}'",
-                        val.type_name(),
-                        name,
-                        var_type
-                    ));
-                }
+                let val = match self.check_binding_type(val, var_type, name, "variable") {
+                    Ok(v) => v,
+                    Err(e) => return Object::Error(e),
+                };
 
                 match env
                     .borrow_mut()
@@ -68,14 +64,10 @@ impl Evaluator {
                     return val;
                 }
 
-                if var_type != "auto" && val.type_name() != "null" && val.type_name() != var_type {
-                    return Object::Error(format!(
-                        "Type mismatch: cannot assign value of type '{}' to const '{}' of type '{}'",
-                        val.type_name(),
-                        name,
-                        var_type
-                    ));
-                }
+                let val = match self.check_binding_type(val, var_type, name, "const") {
+                    Ok(v) => v,
+                    Err(e) => return Object::Error(e),
+                };
 
                 match env
                     .borrow_mut()
@@ -342,6 +334,19 @@ impl Evaluator {
 
                 self.apply_function(&func_obj, args)
             }
+            Expr::Array(elements) => self.eval_array_literal(elements, env),
+            Expr::Index { left, index } => self.eval_index_expression(left, index, env),
+            Expr::Slice {
+                left,
+                start,
+                end,
+                step,
+            } => self.eval_slice_expression(left, start, end, step.as_deref(), env),
+            Expr::MethodCall {
+                object,
+                method,
+                arguments,
+            } => self.eval_method_call(object, method, arguments, env),
         }
     }
 
@@ -514,6 +519,34 @@ impl Evaluator {
                 "||" => Object::Boolean(*l || *r),
                 _ => Object::Error(format!("Unknown operator: bool {} bool", operator)),
             },
+            (
+                Object::Array {
+                    element_type: lt,
+                    elements: le,
+                },
+                Object::Array {
+                    element_type: rt,
+                    elements: re,
+                },
+            ) => match operator {
+                "+" => {
+                    if lt != rt {
+                        return Object::Error(format!(
+                            "Type mismatch: cannot concatenate array<{}> with array<{}>",
+                            lt, rt
+                        ));
+                    }
+                    let mut combined = le.borrow().clone();
+                    combined.extend(re.borrow().iter().cloned());
+                    Object::Array {
+                        element_type: lt.clone(),
+                        elements: Rc::new(RefCell::new(combined)),
+                    }
+                }
+                "==" => Object::Boolean(lt == rt && *le.borrow() == *re.borrow()),
+                "!=" => Object::Boolean(lt != rt || *le.borrow() != *re.borrow()),
+                _ => Object::Error(format!("Unknown operator: array {} array", operator)),
+            },
             _ => Object::Error(format!(
                 "Type mismatch: {} {} {}",
                 left.type_name(),
@@ -612,10 +645,359 @@ impl Evaluator {
         }
     }
 
+    fn check_binding_type(
+        &self,
+        val: Object,
+        var_type: &str,
+        name: &str,
+        kind: &str,
+    ) -> Result<Object, String> {
+        if var_type == "auto" || val.type_name() == "null" {
+            return Ok(val);
+        }
+
+        if let Object::Array {
+            element_type,
+            elements,
+        } = val
+        {
+            if element_type.is_empty() {
+                return Ok(Object::Array {
+                    element_type: var_type.to_string(),
+                    elements,
+                });
+            }
+            if element_type != var_type {
+                return Err(format!(
+                    "Type mismatch: cannot assign array<{}> to {} '{}' of type '{}'",
+                    element_type, kind, name, var_type
+                ));
+            }
+            return Ok(Object::Array {
+                element_type,
+                elements,
+            });
+        }
+
+        if val.type_name() != var_type {
+            return Err(format!(
+                "Type mismatch: cannot assign value of type '{}' to {} '{}' of type '{}'",
+                val.type_name(),
+                kind,
+                name,
+                var_type
+            ));
+        }
+
+        Ok(val)
+    }
+
+    fn eval_array_literal(
+        &mut self,
+        exprs: &[Expr],
+        env: &Rc<RefCell<Environment>>,
+    ) -> Object {
+        let mut elements = Vec::with_capacity(exprs.len());
+        let mut element_type = String::new();
+
+        for expr in exprs {
+            let val = self.eval_expression(expr, env);
+            if self.is_error(&val) {
+                return val;
+            }
+            let val_type = val.type_name().to_string();
+            if element_type.is_empty() {
+                element_type = val_type;
+            } else if val_type != element_type {
+                return Object::Error(format!(
+                    "Type mismatch in array: expected '{}' but got '{}'",
+                    element_type, val_type
+                ));
+            }
+            elements.push(val);
+        }
+
+        Object::Array {
+            element_type,
+            elements: Rc::new(RefCell::new(elements)),
+        }
+    }
+
+    fn eval_index_expression(
+        &mut self,
+        left: &Expr,
+        index: &Expr,
+        env: &Rc<RefCell<Environment>>,
+    ) -> Object {
+        let left_obj = self.eval_expression(left, env);
+        if self.is_error(&left_obj) {
+            return left_obj;
+        }
+        let idx_obj = self.eval_expression(index, env);
+        if self.is_error(&idx_obj) {
+            return idx_obj;
+        }
+
+        match (left_obj, idx_obj) {
+            (Object::Array { elements, .. }, Object::Integer(i)) => {
+                let list = elements.borrow();
+                if i < 0 || (i as usize) >= list.len() {
+                    return Object::Error(format!(
+                        "Index out of bounds: index {} for array of length {}",
+                        i,
+                        list.len()
+                    ));
+                }
+                list[i as usize].clone()
+            }
+            (l, r) => Object::Error(format!(
+                "Index operator not supported: {}[{}]",
+                l.type_name(),
+                r.type_name()
+            )),
+        }
+    }
+
+    fn eval_slice_expression(
+        &mut self,
+        left: &Expr,
+        start: &Expr,
+        end: &Expr,
+        step: Option<&Expr>,
+        env: &Rc<RefCell<Environment>>,
+    ) -> Object {
+        let left_obj = self.eval_expression(left, env);
+        if self.is_error(&left_obj) {
+            return left_obj;
+        }
+        let start_obj = self.eval_expression(start, env);
+        if self.is_error(&start_obj) {
+            return start_obj;
+        }
+        let end_obj = self.eval_expression(end, env);
+        if self.is_error(&end_obj) {
+            return end_obj;
+        }
+
+        let step_val = match step {
+            Some(step_expr) => {
+                let s = self.eval_expression(step_expr, env);
+                if self.is_error(&s) {
+                    return s;
+                }
+                match s {
+                    Object::Integer(v) if v > 0 => v as usize,
+                    Object::Integer(v) => {
+                        return Object::Error(format!("Slice step must be positive, got {}", v));
+                    }
+                    other => {
+                        return Object::Error(format!(
+                            "Slice step must be int, got '{}'",
+                            other.type_name()
+                        ));
+                    }
+                }
+            }
+            None => 1,
+        };
+
+        match (left_obj, start_obj, end_obj) {
+            (
+                Object::Array {
+                    element_type,
+                    elements,
+                },
+                Object::Integer(s),
+                Object::Integer(e),
+            ) => {
+                let list = elements.borrow();
+                if s < 0 || e < s || (e as usize) >= list.len() {
+                    return Object::Error(format!(
+                        "Slice out of bounds: {}:{} for array of length {}",
+                        s,
+                        e,
+                        list.len()
+                    ));
+                }
+                let sliced: Vec<Object> = (s as usize..=e as usize)
+                    .step_by(step_val)
+                    .map(|idx| list[idx].clone())
+                    .collect();
+                Object::Array {
+                    element_type,
+                    elements: Rc::new(RefCell::new(sliced)),
+                }
+            }
+            (l, s, e) => Object::Error(format!(
+                "Slice operator not supported: {}[{}:{}]",
+                l.type_name(),
+                s.type_name(),
+                e.type_name()
+            )),
+        }
+    }
+
+    fn eval_method_call(
+        &mut self,
+        object: &Expr,
+        method: &str,
+        arguments: &[Expr],
+        env: &Rc<RefCell<Environment>>,
+    ) -> Object {
+        let obj = self.eval_expression(object, env);
+        if self.is_error(&obj) {
+            return obj;
+        }
+
+        let mut args = Vec::with_capacity(arguments.len());
+        for arg in arguments {
+            let val = self.eval_expression(arg, env);
+            if self.is_error(&val) {
+                return val;
+            }
+            args.push(val);
+        }
+
+        match obj {
+            Object::Array {
+                element_type,
+                elements,
+            } => self.eval_array_method(&element_type, &elements, method, args),
+            other => Object::Error(format!(
+                "Type '{}' does not support method '.{}()'",
+                other.type_name(),
+                method
+            )),
+        }
+    }
+
+    fn eval_array_method(
+        &self,
+        element_type: &str,
+        elements: &Rc<RefCell<Vec<Object>>>,
+        method: &str,
+        args: Vec<Object>,
+    ) -> Object {
+        match method {
+            "add" => match args.as_slice() {
+                [value] => {
+                    if !element_type.is_empty() && value.type_name() != element_type {
+                        return Object::Error(format!(
+                            "Type mismatch: cannot add '{}' to array<{}>",
+                            value.type_name(),
+                            element_type
+                        ));
+                    }
+                    elements.borrow_mut().push(value.clone());
+                    Object::Null
+                }
+                [Object::Integer(idx), value] => {
+                    if !element_type.is_empty() && value.type_name() != element_type {
+                        return Object::Error(format!(
+                            "Type mismatch: cannot add '{}' to array<{}>",
+                            value.type_name(),
+                            element_type
+                        ));
+                    }
+                    let mut list = elements.borrow_mut();
+                    if *idx < 0 || (*idx as usize) > list.len() {
+                        return Object::Error(format!(
+                            "Index out of bounds: cannot insert at {} for array of length {}",
+                            idx,
+                            list.len()
+                        ));
+                    }
+                    list.insert(*idx as usize, value.clone());
+                    Object::Null
+                }
+                _ => Object::Error(
+                    "Invalid arguments for add(): expected add(value) or add(index, value)"
+                        .to_string(),
+                ),
+            },
+            "delete" => match args.as_slice() {
+                [value] => {
+                    if !element_type.is_empty() && value.type_name() != element_type {
+                        return Object::Error(format!(
+                            "Type mismatch: cannot delete '{}' from array<{}>",
+                            value.type_name(),
+                            element_type
+                        ));
+                    }
+                    let mut list = elements.borrow_mut();
+                    if let Some(pos) = list.iter().position(|item| item == value) {
+                        list.remove(pos);
+                        Object::Null
+                    } else {
+                        Object::Error(format!("Value '{}' not found in array", value.inspect()))
+                    }
+                }
+                [Object::Integer(idx), value] => {
+                    if !element_type.is_empty() && value.type_name() != element_type {
+                        return Object::Error(format!(
+                            "Type mismatch: cannot delete '{}' from array<{}>",
+                            value.type_name(),
+                            element_type
+                        ));
+                    }
+                    let mut list = elements.borrow_mut();
+                    if *idx < 0 || (*idx as usize) >= list.len() {
+                        return Object::Error(format!(
+                            "Index out of bounds: index {} for array of length {}",
+                            idx,
+                            list.len()
+                        ));
+                    }
+                    if list[*idx as usize] != *value {
+                        return Object::Error(format!(
+                            "Value mismatch at index {}: expected '{}', found '{}'",
+                            idx,
+                            value.inspect(),
+                            list[*idx as usize].inspect()
+                        ));
+                    }
+                    list.remove(*idx as usize);
+                    Object::Null
+                }
+                _ => Object::Error(
+                    "Invalid arguments for delete(): expected delete(value) or delete(index, value)"
+                        .to_string(),
+                ),
+            },
+            "reverse" => {
+                if !args.is_empty() {
+                    return Object::Error("reverse() takes no arguments".to_string());
+                }
+                elements.borrow_mut().reverse();
+                Object::Null
+            }
+            "sort" => {
+                if !args.is_empty() {
+                    return Object::Error("sort() takes no arguments".to_string());
+                }
+                elements.borrow_mut().sort_by(|a, b| match (a, b) {
+                    (Object::Integer(x), Object::Integer(y)) => x.cmp(y),
+                    (Object::Float(x), Object::Float(y)) => {
+                        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+                    }
+                    (Object::String(x), Object::String(y)) => x.cmp(y),
+                    (Object::Boolean(x), Object::Boolean(y)) => x.cmp(y),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                Object::Null
+            }
+            _ => Object::Error(format!("Unknown array method: '.{}()'", method)),
+        }
+    }
+
     fn is_error(&self, obj: &Object) -> bool {
         matches!(obj, Object::Error(_))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/array_test.rs"]
+mod array_tests;
 
 #[cfg(test)]
 mod tests {
